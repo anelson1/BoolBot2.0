@@ -1,0 +1,21 @@
+[package]
+name = "boolbot"
+version = "2.0.0"
+edition = "2021"
+description = "Discord bot that finds the day the crew can bool"
+publish = false
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+chrono-tz = "0.10"
+dotenvy = "0.15"
+poise = "0.6"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+strip = true
+lto = "thin"
