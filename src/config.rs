@@ -28,6 +28,14 @@ pub struct Config {
     pub auto_remind_hours: i64,
     /// Register slash commands to this guild only (instant updates while developing).
     pub dev_guild: Option<GuildId>,
+    /// Text channel where game-night answers and announcements are posted.
+    pub gaming_channel: String,
+    /// Start times offered in the game-night picker, earliest first.
+    pub game_times: Vec<NaiveTime>,
+    /// How many people must pick the same day and start time to lock in a game night.
+    pub min_gamers: usize,
+    /// Length of the scheduled event created for a game night.
+    pub game_event_hours: i64,
 }
 
 impl Config {
@@ -64,6 +72,17 @@ impl Config {
                 .transpose()
                 .context("DEV_GUILD_ID must be a numeric id")?
                 .map(GuildId::new),
+            gaming_channel: var_or("GAMING_CHANNEL", "gaming")
+                .trim_start_matches('#')
+                .to_string(),
+            game_times: parse_times(&var_or("GAME_TIMES", "18:00,19:00,20:00,21:00,22:00"))?,
+            min_gamers: var_or("MIN_GAMERS", "3")
+                .parse::<usize>()
+                .context("MIN_GAMERS must be a number")?
+                .max(1),
+            game_event_hours: var_or("GAME_EVENT_HOURS", "3")
+                .parse()
+                .context("GAME_EVENT_HOURS must be a number")?,
         })
     }
 }
@@ -98,9 +117,39 @@ fn parse_auto_poll(raw: Option<String>) -> Result<Option<(Weekday, u32)>> {
     Ok(Some((day, hour)))
 }
 
+/// `GAME_TIMES="18:00,19:30,21:00"` → sorted, de-duplicated start times (at most 25,
+/// the most a Discord dropdown can hold).
+pub fn parse_times(raw: &str) -> Result<Vec<NaiveTime>> {
+    let mut times = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| {
+            NaiveTime::parse_from_str(t, "%H:%M")
+                .map_err(|_| anyhow!("GAME_TIMES has a time that isn't HH:MM: {t}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    times.sort();
+    times.dedup();
+    anyhow::ensure!(!times.is_empty(), "GAME_TIMES needs at least one start time");
+    anyhow::ensure!(times.len() <= 25, "GAME_TIMES can list at most 25 start times");
+    Ok(times)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_times_parse() {
+        let times = parse_times("21:00, 19:30,19:30,18:00").unwrap();
+        let shown: Vec<String> = times.iter().map(|t| t.format("%H:%M").to_string()).collect();
+        assert_eq!(shown, ["18:00", "19:30", "21:00"]);
+        assert!(parse_times("").is_err());
+        assert!(parse_times("7pm").is_err());
+        let too_many = (0..26).map(|m| format!("12:{m:02}")).collect::<Vec<_>>().join(",");
+        assert!(parse_times(&too_many).is_err());
+    }
 
     #[test]
     fn auto_poll_parses() {

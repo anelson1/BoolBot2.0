@@ -8,7 +8,8 @@ mod tally;
 mod ui;
 mod week;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude as serenity;
 use poise::CreateReply;
@@ -20,9 +21,17 @@ use tracing_subscriber::EnvFilter;
 pub struct Data {
     pub db: sqlx::SqlitePool,
     pub config: Arc<config::Config>,
-    /// Serializes bool evaluation so concurrent answers can't double-confirm.
+    /// Serializes evaluation so concurrent answers can't double-confirm.
     pub lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes read-modify-write of answers (game pickers edit one day at a time).
+    pub answer_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Game answers waiting to be posted, keyed by (poll, user): a generation
+    /// counter and the answer from before the burst of changes.
+    pub pending: Arc<Mutex<PendingAnswers>>,
 }
+
+/// (poll, user) → (generation, answer before the burst).
+pub type PendingAnswers = HashMap<(i64, u64), (u64, Option<Vec<tally::Slot>>)>;
 
 pub type Error = anyhow::Error;
 pub type Context<'a> = poise::Context<'a, Data, Error>;
@@ -42,12 +51,14 @@ async fn main() -> anyhow::Result<()> {
         db,
         config: config.clone(),
         lock: Arc::default(),
+        answer_lock: Arc::default(),
+        pending: Arc::default(),
     };
     let dev_guild = config.dev_guild;
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
-            commands: vec![commands::bool_cmd()],
+            commands: vec![commands::bool_cmd(), commands::game_cmd()],
             on_error: |err| Box::pin(on_error(err)),
             event_handler: |ctx, event, framework, data| {
                 Box::pin(event_handler(ctx, event, framework, data))
@@ -87,7 +98,7 @@ async fn event_handler(
         interaction: serenity::Interaction::Component(component),
     } = event
     {
-        if let Err(e) = poll::handle_component(&ctx.http, data, component).await {
+        if let Err(e) = poll::handle_component(ctx.http.clone(), data, component).await {
             error!(error = %e, custom_id = %component.data.custom_id, "component interaction failed");
         }
     }
@@ -106,13 +117,16 @@ async fn on_error(err: poise::FrameworkError<'_, Data, Error>) {
             if let Some(error) = error {
                 error!(error = %error, "command check errored");
             }
-            let role = &ctx.data().config.role_name;
-            let _ = ctx
-                .send(
-                    CreateReply::default()
-                        .content(format!("🔒 Only members with the **{role}** role can do that."))
-                        .ephemeral(true),
+            let text = if ctx.command().qualified_name.starts_with("game") {
+                "🔒 Only members with that game's role can do that.".to_string()
+            } else {
+                format!(
+                    "🔒 Only members with the **{}** role can do that.",
+                    ctx.data().config.role_name
                 )
+            };
+            let _ = ctx
+                .send(CreateReply::default().content(text).ephemeral(true))
                 .await;
         }
         other => {

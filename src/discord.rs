@@ -6,7 +6,6 @@ use poise::serenity_prelude::{
 };
 use tracing::warn;
 
-use crate::config::Config;
 
 pub async fn find_role(http: &Http, guild: GuildId, name: &str) -> Result<Option<Role>> {
     let roles = guild.roles(http).await?;
@@ -46,17 +45,17 @@ pub async fn find_channel(http: &Http, guild: GuildId, name: &str) -> Result<Opt
         .map(|c| c.id))
 }
 
-/// Posts to the updates channel. Returns `None` if the channel doesn't exist.
+/// Posts to the channel named `channel`. Returns `None` if it doesn't exist.
 pub async fn post_update(
     http: &Http,
-    cfg: &Config,
     guild: GuildId,
+    channel: &str,
     message: CreateMessage,
 ) -> Result<Option<Message>> {
-    match find_channel(http, guild, &cfg.updates_channel).await? {
-        Some(channel) => Ok(Some(channel.send_message(http, message).await?)),
+    match find_channel(http, guild, channel).await? {
+        Some(id) => Ok(Some(id.send_message(http, message).await?)),
         None => {
-            warn!(%guild, channel = %cfg.updates_channel, "updates channel not found, skipping post");
+            warn!(%guild, channel, "updates channel not found, skipping post");
             Ok(None)
         }
     }

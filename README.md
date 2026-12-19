@@ -1,6 +1,7 @@
 # BoolBot 2.0
 
-A Discord bot that finds the day the crew can hang out (bool). It's a Rust rewrite of
+A Discord bot that finds the day the crew can hang out (bool), and the day and start time
+the crew can play a game together (game nights). It's a Rust rewrite of
 [anelson1/boolbot](https://github.com/anelson1/boolbot), built on [poise](https://github.com/serenity-rs/poise)
 and [serenity](https://github.com/serenity-rs/serenity), with SQLite for storage.
 
@@ -34,6 +35,35 @@ After a bool is locked in:
 - **If people drop out** and the day falls below the threshold, the bool moves to the next earliest
   day that has enough people. If no day does, it's cancelled. Both get posted, and the event is moved or deleted.
 
+## Game nights
+
+`/game start game:Valorant role:@valorant` plans a session for one game. It works like a bool,
+except people pick **start times**, and a session is locked in once **3** people (`MIN_GAMERS`,
+or `min_players` on the command) pick the same day **and** start time.
+
+1. **Ask.** Everyone with the role you name gets a DM. Each day has its own dropdown of start times
+   (`GAME_TIMES`, e.g. 6pm to 10pm on the hour). Discord fits 4 dropdowns in a message, so
+   **Weekdays** / **Weekend** buttons switch between Mon–Thu and Fri–Sun:
+   ```
+   🎮 When can you play Valorant this week?
+   [ Monday, December 14: 7 PM, 9 PM        ▾ ]
+   [ Tuesday, December 15: pick start times  ▾ ]
+   [ Wednesday, December 16: 8 PM           ▾ ]
+   [ Thursday, December 17: pick start times ▾ ]
+   [ Weekdays ✓ ] [ Weekend ] [ 😔 Can't play this week ]
+   ```
+   Picks save as you go and stay selected when you come back. The DM shows times in the
+   server's `TIMEZONE`, plus a Discord timestamp that converts the first time to your own zone.
+2. **Collect.** Answers go to **#gaming** (`GAMING_CHANNEL`) with a tally of every slot someone
+   picked. Since filling in a week means touching several dropdowns, the bot waits until you've
+   stopped changing your picks for ~20 seconds and then posts one update for you, not one per dropdown.
+3. **Confirm.** The earliest day + start time with enough people wins:
+   "🎮 We're gaming! **Valorant** on **Wed, Dec 16 8 PM**: @a @b @c", with a Discord timestamp
+   and a scheduled event (`GAME_EVENT_HOURS` long).
+
+Roster updates, moves and cancellations work exactly like bools. Several games can have polls
+open at once; starting a new poll for the same game closes the old one.
+
 ## Commands
 
 | Command | Who | What it does |
@@ -45,11 +75,23 @@ After a bool is locked in:
 | `/bool end` | boolin role | Close the poll early and post a summary. |
 | `/bool history` | anyone | The last 10 bools and who was in. |
 
+| `/game start game role [week] [min_players] [note]` | anyone with `role` | DM everyone with `role` and ask which days and start times they can play `game`. |
+| `/game respond [game]` | the game's role | Pick or change your times in the server (private message). |
+| `/game status [game]` | anyone | Tally of who can play when. |
+| `/game remind [game]` | the game's role | DM a nudge to everyone who hasn't answered. |
+| `/game end [game]` | the game's role | Close a game poll early and post a summary. |
+| `/game history` | anyone | The last 10 game nights and who played. |
+
+The `game` option autocompletes from open polls and can be left out when only one is open.
+
 Background jobs (checked every minute):
 
 - **Auto-poll** (`AUTO_POLL="sun 18"`): starts next week's poll in every server, unless someone already did.
 - **Auto-reminder** (`AUTO_REMIND_HOURS=24`): one nudge to people who haven't answered.
 - **Auto-close**: a poll closes with a summary once its last day has passed.
+- **Catch-up check**: every open poll is re-checked, so nothing is missed if the bot restarts mid-answer.
+
+Auto-poll is for bools only; game polls are started by hand.
 
 ## What changed from v1
 
@@ -79,8 +121,9 @@ Background jobs (checked every minute):
 
 - A role named **boolin**, given to everyone who should get the DM.
 - A text channel named **#boolin_updates** the bot can post in.
+- For game nights: a text channel named **#gaming**, and a role per game (or one shared gamer role).
 
-Both names can be changed with `BOOL_ROLE` and `UPDATES_CHANNEL`.
+The names can be changed with `BOOL_ROLE`, `UPDATES_CHANNEL` and `GAMING_CHANNEL`.
 
 ### 3. Run it
 
@@ -119,22 +162,26 @@ All settings are environment variables. They can also go in `.env`, as shown in 
 | `EVENT_LOCATION` | `TBD` | Location shown on the event |
 | `AUTO_POLL` | *(off)* | e.g. `sun 18` = start next week's poll Sundays at 6pm |
 | `AUTO_REMIND_HOURS` | `24` | Hours before nudging people who haven't answered (`0` = off) |
+| `GAMING_CHANNEL` | `gaming` | Channel for game-night answers and announcements |
+| `GAME_TIMES` | `18:00,19:00,20:00,21:00,22:00` | Start times offered in the game picker (HH:MM, max 25) |
+| `MIN_GAMERS` | `3` | People needed on the same day and start time |
+| `GAME_EVENT_HOURS` | `3` | Game-night event length |
 | `DEV_GUILD_ID` | *(unset)* | Register commands to one server right away |
 | `RUST_LOG` | `info,serenity=warn` | Log level |
 
 ## Development
 
 ```powershell
-cargo test     # scheduling logic, date handling, config parsing
+cargo test     # scheduling logic, date handling, config parsing, storage
 cargo clippy
 ```
 
 Code map:
 
-- `src/tally.rs`: pure "which day wins" logic, unit tested
+- `src/tally.rs`: pure "which slot wins" logic (a slot is a day, or a day + start time), unit tested
 - `src/week.rs`: which days to offer, and date formatting
 - `src/poll.rs`: the lifecycle: start, record answers, confirm, move, cancel, remind, close
 - `src/ui.rs`: every embed and component
-- `src/commands.rs`: slash commands
+- `src/commands.rs`: slash commands (`/bool` and `/game`)
 - `src/scheduler.rs`: auto-poll, reminders, auto-close
 - `src/db.rs` and `migrations/`: SQLite storage

@@ -1,5 +1,7 @@
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
+
+use crate::tally::Slot;
 
 /// Which week `/bool start` should plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
@@ -56,6 +58,53 @@ pub fn list(days: &[NaiveDate]) -> String {
     days.iter().map(|d| short(*d)).collect::<Vec<_>>().join(" · ")
 }
 
+/// "8 PM", or "8:30 PM" when it isn't on the hour.
+pub fn time_label(t: NaiveTime) -> String {
+    if t.minute() == 0 {
+        t.format("%-I %p").to_string()
+    } else {
+        t.format("%-I:%M %p").to_string()
+    }
+}
+
+/// "Wed 9 8 PM" for a game slot, "Wed 9" for a day.
+pub fn slot_short(slot: Slot) -> String {
+    match slot.time {
+        Some(t) => format!("{} {}", short(slot.day), time_label(t)),
+        None => short(slot.day),
+    }
+}
+
+/// Groups slots by day: "Wed 9 7 PM, 9 PM · Fri 11 8 PM".
+pub fn slot_list(slots: &[Slot]) -> String {
+    let mut sorted = slots.to_vec();
+    sorted.sort();
+    let mut parts: Vec<(NaiveDate, Vec<String>)> = Vec::new();
+    for slot in sorted {
+        let label = slot.time.map(time_label);
+        match parts.last_mut() {
+            Some((day, times)) if *day == slot.day => times.extend(label),
+            _ => parts.push((slot.day, label.into_iter().collect())),
+        }
+    }
+    parts
+        .into_iter()
+        .map(|(day, times)| {
+            if times.is_empty() {
+                short(day)
+            } else {
+                format!("{} {}", short(day), times.join(", "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Unix time a slot starts: its own time, or `default` for day-only slots.
+pub fn slot_unix(slot: Slot, default: NaiveTime, tz: Tz) -> i64 {
+    unix_at(slot.day, slot.time.unwrap_or(default), tz)
+}
+
 /// Unix time of `time` on `day` in `tz`.
 pub fn unix_at(day: NaiveDate, time: NaiveTime, tz: Tz) -> i64 {
     let naive = day.and_time(time);
@@ -106,5 +155,20 @@ mod tests {
         assert_eq!(short(d("2026-12-09")), "Wed 9");
         assert_eq!(medium(d("2026-12-09")), "Wed, Dec 9");
         assert_eq!(long(d("2026-12-09")), "Wednesday, December 9");
+    }
+
+    #[test]
+    fn slot_formats() {
+        let t = |s| NaiveTime::parse_from_str(s, "%H:%M").unwrap();
+        assert_eq!(time_label(t("20:00")), "8 PM");
+        assert_eq!(time_label(t("19:30")), "7:30 PM");
+        assert_eq!(slot_short(Slot::at(d("2026-12-09"), t("20:00"))), "Wed 9 8 PM");
+        let slots = [
+            Slot::at(d("2026-12-11"), t("20:00")),
+            Slot::at(d("2026-12-09"), t("21:00")),
+            Slot::at(d("2026-12-09"), t("19:00")),
+        ];
+        assert_eq!(slot_list(&slots), "Wed 9 7 PM, 9 PM · Fri 11 8 PM");
+        assert_eq!(slot_list(&[Slot::day(d("2026-12-09"))]), "Wed 9");
     }
 }
